@@ -1,0 +1,6 @@
+{
+  "name": "جنگل اسرارآمیز: سفر نجات (Meta Quest 2 VR)",
+  "description": "بازی واقعیت مجازی توانبخشی برای Meta Quest 2 با اجرای کاملاً آفلاین و هفت مرحله پیوسته در جنگل اسرارآمیز.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
