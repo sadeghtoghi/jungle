@@ -1,18 +1,19 @@
 import * as CANNON from 'cannon-es';
 import * as THREE from 'three';
-import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
 import { AtlantisMaterials } from './materials';
 import { PhysicsEngine } from './physics';
 import { KinematicsState } from './types';
 
 interface HandRig {
   side: 'left' | 'right';
+  slotIndex: number;
   root: THREE.Group;
   grip: THREE.Group;
   gloveGroup: THREE.Group;
   fingers: THREE.Mesh[];
   shieldMesh: THREE.Mesh;
   laserLine: THREE.Line;
+  reticle: THREE.Mesh;
   kinematicBody: CANNON.Body;
   inputSource: XRInputSource | null;
   triggerPressed: boolean;
@@ -23,10 +24,13 @@ interface HandRig {
 }
 
 const _tmpVec = new THREE.Vector3();
+const _tmpVec2 = new THREE.Vector3();
 const _tmpQuat = new THREE.Quaternion();
 const _tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _rayOrigin = new THREE.Vector3();
 const _rayDir = new THREE.Vector3();
+const _toTarget = new THREE.Vector3();
+const _closestPt = new THREE.Vector3();
 const _qMinus90X = new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2);
 const _qSensor = new THREE.Quaternion();
 const _qScreen = new THREE.Quaternion();
@@ -36,23 +40,28 @@ const _qFinal = new THREE.Quaternion();
 const _yAxis = new THREE.Vector3(0, 1, 0);
 const _zAxis = new THREE.Vector3(0, 0, 1);
 
+const SEATED_EYE_HEIGHT = 1.25;
+
 export class VRRig {
   public rigGroup: THREE.Group;
   public leftHand: HandRig;
   public rightHand: HandRig;
   public kinematics: KinematicsState;
 
-  private neutralHeadPos = new THREE.Vector3(0, 1.25, 0);
+  private neutralHeadPos = new THREE.Vector3(0, SEATED_EYE_HEIGHT, 0);
   private neutralHeadYaw = 0;
+  private xrRecenterPending = false;
+  private xrRecenterFrames = 0;
+  private prevRecenterBtn = false;
 
   // Desktop & 360 Head-Tracked Sensor state
   private desktopActive = true;
   private desktopPointer = new THREE.Vector2(0, 0);
   private desktopKeys: Record<string, boolean> = {};
   private desktopCameraYaw = 0;
-  private desktopCameraPitch = -0.05;
-  private desktopLeftTarget = new THREE.Vector3(-0.34, 1.08, -0.48);
-  private desktopRightTarget = new THREE.Vector3(0.34, 1.08, -0.48);
+  private desktopCameraPitch = -0.04;
+  private desktopLeftTarget = new THREE.Vector3(-0.32, 1.12, -0.58);
+  private desktopRightTarget = new THREE.Vector3(0.32, 1.12, -0.58);
   private desktopSelectedHand: 'left' | 'right' = 'right';
   private desktopRaycaster = new THREE.Raycaster();
   private desktopGrabLeft = false;
@@ -71,8 +80,11 @@ export class VRRig {
   private deviceOrientAlpha = 0;
   private deviceOrientBeta = 90;
   private deviceOrientGamma = 0;
-  private targetReachDist = 0.58;
+  private targetReachDist = 0.72;
   private prevAnyTrigger = false;
+
+  // Per-frame laser hover feedback distance
+  private handLaserLength: Record<'left' | 'right', number> = { left: 2.2, right: 2.2 };
 
   private camera: THREE.PerspectiveCamera;
   private renderer: THREE.WebGLRenderer;
@@ -125,11 +137,7 @@ export class VRRig {
     this.rigGroup.add(controller);
     this.rigGroup.add(grip);
 
-    const modelFactory = new XRControllerModelFactory();
-    const xrModel = modelFactory.createControllerModel(grip);
-    grip.add(xrModel);
-
-    // Custom composite Forest Explorer leather & brass gauntlet (visible in both VR & Desktop)
+    // Offline-safe Forest Explorer leather & brass gauntlet (zero external CDN requests!)
     const gloveGroup = new THREE.Group();
     const palmGeo = new THREE.BoxGeometry(0.075, 0.032, 0.095);
     const palmMesh = new THREE.Mesh(palmGeo, this.materials.woodWeathered);
@@ -143,7 +151,10 @@ export class VRRig {
 
     const emitterGeo = new THREE.TorusGeometry(0.024, 0.005, 8, 20);
     emitterGeo.rotateX(Math.PI / 2);
-    const emitterMesh = new THREE.Mesh(emitterGeo, side === 'left' ? this.materials.cyanGlow : this.materials.amberGlow);
+    const emitterMesh = new THREE.Mesh(
+      emitterGeo,
+      side === 'left' ? this.materials.cyanGlow : this.materials.amberGlow
+    );
     emitterMesh.position.set(0, 0.018, 0.01);
     gloveGroup.add(emitterMesh);
 
@@ -167,20 +178,29 @@ export class VRRig {
     shieldMesh.visible = false;
     controller.add(shieldMesh);
 
-    // Subtle targeting light ray
+    // Bright interactive targeting laser ray
     const lineGeo = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, 0, -0.04),
-      new THREE.Vector3(0, 0, -2.5),
+      new THREE.Vector3(0, 0, -2.6),
     ]);
+    const accentColor = side === 'left' ? 0x38bdf8 : 0xfbbf24;
     const lineMat = new THREE.LineBasicMaterial({
-      color: side === 'left' ? 0x38bdf8 : 0xfbbf24,
+      color: accentColor,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.78,
     });
     const laserLine = new THREE.Line(lineGeo, lineMat);
     controller.add(laserLine);
 
-    // Kinematic physics sphere so hands naturally push/bat physical objects & plasma bolts
+    // 3D glowing reticle dot at the laser end so aiming in VR is crystal clear
+    const reticle = new THREE.Mesh(
+      new THREE.SphereGeometry(0.022, 12, 10),
+      new THREE.MeshBasicMaterial({ color: accentColor, transparent: true, opacity: 0.92 })
+    );
+    reticle.position.set(0, 0, -1.2);
+    controller.add(reticle);
+
+    // Kinematic physics sphere so hands naturally bat physical objects
     const kinematicBody = new CANNON.Body({
       mass: 0,
       type: CANNON.Body.KINEMATIC,
@@ -191,12 +211,14 @@ export class VRRig {
 
     const handRig: HandRig = {
       side,
+      slotIndex: controllerIndex,
       root: controller,
       grip,
       gloveGroup,
       fingers,
       shieldMesh,
       laserLine,
+      reticle,
       kinematicBody,
       inputSource: null,
       triggerPressed: false,
@@ -207,18 +229,28 @@ export class VRRig {
     };
 
     controller.addEventListener('connected', (event) => {
-      handRig.inputSource = event.data as XRInputSource;
+      const src = event.data as XRInputSource;
+      handRig.inputSource = src;
       this.desktopActive = false;
-      // Hide custom glove only if user prefers hardware model, actually keep subtle cuff + hide palm if desired;
-      // keeping gloveGroup visible gives consistent cyber-diving visual identity in VR!
+
+      // Sync visual handedness accent if Quest wakes right controller at slot 0
+      const resolvedSide = src.handedness === 'left' || src.handedness === 'right' ? src.handedness : side;
+      handRig.side = resolvedSide;
+      const newColor = resolvedSide === 'left' ? 0x38bdf8 : 0xfbbf24;
+      (handRig.laserLine.material as THREE.LineBasicMaterial).color.setHex(newColor);
+      (handRig.reticle.material as THREE.MeshBasicMaterial).color.setHex(newColor);
+      this.syncHandReferences();
     });
 
     controller.addEventListener('disconnected', () => {
       handRig.inputSource = null;
+      handRig.triggerPressed = false;
+      handRig.gripPressed = false;
     });
 
     controller.addEventListener('selectstart', () => {
       handRig.triggerPressed = true;
+      this.triggerHaptic(handRig.side, 0.3, 25);
     });
     controller.addEventListener('selectend', () => {
       handRig.triggerPressed = false;
@@ -226,17 +258,40 @@ export class VRRig {
     controller.addEventListener('squeezestart', () => {
       handRig.gripPressed = true;
       handRig.root.getWorldPosition(_tmpVec);
-      const grabbed = this.physics.tryGrab(side, _tmpVec, 0.28);
+      const grabbed = this.physics.tryGrab(handRig.side, _tmpVec, 0.32);
       if (grabbed) {
-        this.triggerHaptic(side, 0.55, 50);
+        this.triggerHaptic(handRig.side, 0.55, 50);
       }
     });
     controller.addEventListener('squeezeend', () => {
       handRig.gripPressed = false;
-      this.physics.releaseGrab(side);
+      this.physics.releaseGrab(handRig.side);
     });
 
     return handRig;
+  }
+
+  private syncHandReferences() {
+    // Ensure leftHand points to the physical left controller whenever both report handedness
+    const a = this.leftHand;
+    const b = this.rightHand;
+    if (a.inputSource?.handedness === 'right' && b.inputSource?.handedness === 'left') {
+      this.leftHand = b;
+      this.rightHand = a;
+    }
+  }
+
+  public syncInputSources(session: XRSession) {
+    // Re-bind live input sources if Quest paired controllers after session start
+    for (let i = 0; i < session.inputSources.length && i < 2; i++) {
+      const src = session.inputSources[i];
+      const target = i === 0 ? this.leftHand : this.rightHand;
+      target.inputSource = src;
+      if (src.handedness === 'left' || src.handedness === 'right') {
+        target.side = src.handedness;
+      }
+    }
+    this.syncHandReferences();
   }
 
   public ensureKinematicBodiesInWorld() {
@@ -248,17 +303,45 @@ export class VRRig {
     }
   }
 
+  public scheduleXRRecenter(delayFrames = 12) {
+    this.xrRecenterPending = true;
+    this.xrRecenterFrames = delayFrames;
+  }
+
   public calibrateSeated() {
     if (this.renderer.xr.isPresenting) {
       const xrCam = this.renderer.xr.getCamera();
-      this.neutralHeadPos.copy(xrCam.position);
+      // Local HMD pose inside rigGroup
+      const localX = xrCam.position.x;
+      const localY = xrCam.position.y;
+      const localZ = xrCam.position.z;
+
+      // Ignore empty pre-tracking frame where headset is still at (0,0,0)
+      if (Math.abs(localX) < 0.0001 && Math.abs(localY) < 0.0001 && Math.abs(localZ) < 0.0001) {
+        this.scheduleXRRecenter(8);
+        return;
+      }
+
       _tmpEuler.setFromQuaternion(xrCam.quaternion, 'YXZ');
-      this.neutralHeadYaw = _tmpEuler.y;
+      const headYaw = _tmpEuler.y;
+
+      // Rotate rigGroup so whatever direction the player is facing now points straight along -Z!
+      this.rigGroup.rotation.set(0, -headYaw, 0);
+
+      // Translate rigGroup so player's seated eyes land right at world (0, SEATED_EYE_HEIGHT, 0)
+      const rotatedHead = _tmpVec.set(localX, localY, localZ).applyAxisAngle(_yAxis, -headYaw);
+      this.rigGroup.position.set(-rotatedHead.x, SEATED_EYE_HEIGHT - rotatedHead.y, -rotatedHead.z);
+
+      this.neutralHeadPos.set(localX, localY, localZ);
+      this.neutralHeadYaw = headYaw;
+      this.xrRecenterPending = false;
     } else {
-      this.neutralHeadPos.set(0, 1.25, 0);
+      this.rigGroup.position.set(0, 0, 0);
+      this.rigGroup.rotation.set(0, 0, 0);
+      this.neutralHeadPos.set(0, SEATED_EYE_HEIGHT, 0);
       this.neutralHeadYaw = 0;
       this.desktopCameraYaw = 0;
-      this.desktopCameraPitch = -0.06;
+      this.desktopCameraPitch = -0.04;
       if (this.hasNativeSensor || this.hasDeviceOrientation) {
         this.sensorYawOffset = this.currentSensorRawYaw;
       } else {
@@ -266,29 +349,24 @@ export class VRRig {
       }
     }
     this.kinematics.calibrated = true;
-    this.triggerHaptic('left', 0.4, 80);
-    this.triggerHaptic('right', 0.4, 80);
+    this.triggerHaptic('left', 0.45, 75);
+    this.triggerHaptic('right', 0.45, 75);
   }
 
   public consumeAnyTriggerEdge(): boolean {
-    const anyDown = this.leftHand.triggerPressed || this.rightHand.triggerPressed;
+    const anyDown =
+      this.leftHand.triggerPressed ||
+      this.rightHand.triggerPressed ||
+      this.leftHand.gripPressed ||
+      this.rightHand.gripPressed;
     const rising = anyDown && !this.prevAnyTrigger;
     this.prevAnyTrigger = anyDown;
     return rising;
   }
 
-  public triggerHaptic(hand: 'left' | 'right', intensity = 0.5, durationMs = 60) {
-    const h = hand === 'left' ? this.leftHand : this.rightHand;
-    const gamepad = h.inputSource?.gamepad as (Gamepad & {
-      hapticActuators?: Array<{ pulse: (val: number, dur: number) => Promise<boolean> }>;
-    }) | undefined;
-    if (gamepad?.hapticActuators && gamepad.hapticActuators.length > 0) {
-      try {
-        void gamepad.hapticActuators[0].pulse(THREE.MathUtils.clamp(intensity, 0, 1), durationMs);
-      } catch {
-        // Ignore unsupported browser haptic call
-      }
-    }
+  public getHandWorldPos(side: 'left' | 'right', out = new THREE.Vector3()): THREE.Vector3 {
+    const h = side === 'left' ? this.leftHand : this.rightHand;
+    return h.root.getWorldPosition(out);
   }
 
   public getHandRay(hand: 'left' | 'right'): { origin: THREE.Vector3; direction: THREE.Vector3 } {
@@ -297,6 +375,64 @@ export class VRRig {
     h.root.getWorldQuaternion(_tmpQuat);
     _rayDir.set(0, 0, -1).applyQuaternion(_tmpQuat).normalize();
     return { origin: _rayOrigin.clone(), direction: _rayDir.clone() };
+  }
+
+  /**
+   * Checks BOTH direct close hand touch AND Quest controller laser ray pointing + trigger/grip!
+   * Ensures effortless seated interaction in Meta Quest 2 VR AND desktop/IMU mode.
+   */
+  public checkHandInteraction(
+    side: 'left' | 'right',
+    targetWorldPos: THREE.Vector3,
+    touchRadius = 0.28,
+    rayConeRadius = 0.22,
+    requireTriggerForRay = true
+  ): { hit: boolean; dist: number; byRay: boolean } {
+    const h = side === 'left' ? this.leftHand : this.rightHand;
+    h.root.getWorldPosition(_rayOrigin);
+    const dist = _rayOrigin.distanceTo(targetWorldPos);
+    if (dist <= touchRadius) {
+      return { hit: true, dist, byRay: false };
+    }
+
+    // Ray check along controller laser beam
+    h.root.getWorldQuaternion(_tmpQuat);
+    _rayDir.set(0, 0, -1).applyQuaternion(_tmpQuat).normalize();
+    _toTarget.subVectors(targetWorldPos, _rayOrigin);
+    const proj = _toTarget.dot(_rayDir);
+    if (proj > 0.08 && proj < 3.6) {
+      _closestPt.copy(_rayOrigin).addScaledVector(_rayDir, proj);
+      const perpDist = _closestPt.distanceTo(targetWorldPos);
+      if (perpDist <= rayConeRadius) {
+        this.handLaserLength[side] = Math.min(this.handLaserLength[side], proj);
+        const pressed = h.triggerPressed || h.gripPressed || h.shieldActive;
+        if (!requireTriggerForRay || pressed) {
+          return { hit: true, dist: perpDist, byRay: true };
+        }
+      }
+    }
+    return { hit: false, dist, byRay: false };
+  }
+
+  public isHandActionPressed(side: 'left' | 'right'): boolean {
+    const h = side === 'left' ? this.leftHand : this.rightHand;
+    return h.triggerPressed || h.gripPressed;
+  }
+
+  public triggerHaptic(hand: 'left' | 'right', intensity = 0.5, durationMs = 60) {
+    const h = hand === 'left' ? this.leftHand : this.rightHand;
+    const gamepad = h.inputSource?.gamepad as
+      | (Gamepad & {
+          hapticActuators?: Array<{ pulse: (val: number, dur: number) => Promise<boolean> }>;
+        })
+      | undefined;
+    if (gamepad?.hapticActuators && gamepad.hapticActuators.length > 0) {
+      try {
+        void gamepad.hapticActuators[0].pulse(THREE.MathUtils.clamp(intensity, 0, 1), durationMs);
+      } catch {
+        // Ignore unsupported browser haptic call
+      }
+    }
   }
 
   public setShieldActive(hand: 'left' | 'right', active: boolean, colorHex = 0x22d3ee) {
@@ -321,17 +457,19 @@ export class VRRig {
       const side = this.desktopSelectedHand;
       if (side === 'left') {
         this.desktopGrabLeft = !this.desktopGrabLeft;
+        this.leftHand.triggerPressed = this.desktopGrabLeft;
         if (this.desktopGrabLeft) {
           this.leftHand.root.getWorldPosition(_tmpVec);
-          this.physics.tryGrab('left', _tmpVec, 0.35);
+          this.physics.tryGrab('left', _tmpVec, 0.38);
         } else {
           this.physics.releaseGrab('left');
         }
       } else {
         this.desktopGrabRight = !this.desktopGrabRight;
+        this.rightHand.triggerPressed = this.desktopGrabRight;
         if (this.desktopGrabRight) {
           this.rightHand.root.getWorldPosition(_tmpVec);
-          this.physics.tryGrab('right', _tmpVec, 0.35);
+          this.physics.tryGrab('right', _tmpVec, 0.38);
         } else {
           this.physics.releaseGrab('right');
         }
@@ -340,8 +478,8 @@ export class VRRig {
       this.desktopShieldRight = !this.desktopShieldRight;
       this.desktopShieldLeft = this.desktopShieldRight;
     } else if (action === 'both_up') {
-      this.desktopLeftTarget.set(-0.4, 1.55, -0.45);
-      this.desktopRightTarget.set(0.4, 1.55, -0.45);
+      this.desktopLeftTarget.set(-0.4, 1.55, -0.55);
+      this.desktopRightTarget.set(0.4, 1.55, -0.55);
     }
   }
 
@@ -401,12 +539,10 @@ export class VRRig {
         this.desktopCameraPitch = THREE.MathUtils.clamp(this.desktopCameraPitch - dy * 0.004, -0.75, 0.85);
       }
 
-      // Project desktop cursor onto an interactive reach shell at depth 0.58m in front of player
       this.desktopRaycaster.setFromCamera(this.desktopPointer, this.camera);
-      const reachDist = 0.58;
       const targetPt = _tmpVec
         .copy(this.desktopRaycaster.ray.origin)
-        .addScaledVector(this.desktopRaycaster.ray.direction, reachDist);
+        .addScaledVector(this.desktopRaycaster.ray.direction, this.targetReachDist);
 
       const hand: 'left' | 'right' = e.shiftKey ? 'left' : this.desktopSelectedHand;
       if (hand === 'left') {
@@ -456,12 +592,20 @@ export class VRRig {
   public update(dt: number, elapsed: number) {
     const isVR = this.renderer.xr.isPresenting;
 
-    // 1. Update Head / Trunk posture (VR HMD or Desktop keys)
+    // Reset dynamic laser length hint each frame
+    this.handLaserLength.left = 2.2;
+    this.handLaserLength.right = 2.2;
+
     if (isVR) {
       const xrCam = this.renderer.xr.getCamera();
-      if (!this.kinematics.calibrated) {
-        this.calibrateSeated();
+      if (this.xrRecenterPending) {
+        this.xrRecenterFrames--;
+        if (this.xrRecenterFrames <= 0) {
+          this.calibrateSeated();
+        }
       }
+
+      // Compute head/trunk delta relative to calibrated seated posture in rig space
       const dx = xrCam.position.x - this.neutralHeadPos.x;
       const dz = xrCam.position.z - this.neutralHeadPos.z;
       _tmpEuler.setFromQuaternion(xrCam.quaternion, 'YXZ');
@@ -473,18 +617,24 @@ export class VRRig {
       this.kinematics.trunkLeanZ = THREE.MathUtils.damp(this.kinematics.trunkLeanZ, dz, 12, dt);
       this.kinematics.trunkYaw = THREE.MathUtils.damp(this.kinematics.trunkYaw, yawDelta, 12, dt);
 
-      // Poll Quest 2 Touch controller face buttons (A/X for shield, B/Y for calibrate)
+      // Poll Quest 2 Touch controller buttons (trigger, grip, A/X shield, B/Y recenter edge)
+      let anyRecenter = false;
       for (const h of [this.leftHand, this.rightHand]) {
         const gp = h.inputSource?.gamepad;
         if (gp) {
-          h.triggerPressed = gp.buttons[0]?.pressed ?? h.triggerPressed;
-          h.gripPressed = gp.buttons[1]?.pressed ?? h.gripPressed;
+          if (gp.buttons[0]) h.triggerPressed = gp.buttons[0].pressed || gp.buttons[0].value > 0.45;
+          if (gp.buttons[1]) h.gripPressed = gp.buttons[1].pressed || gp.buttons[1].value > 0.45;
           const faceA = gp.buttons[4]?.pressed ?? false;
           const faceB = gp.buttons[5]?.pressed ?? false;
-          if (faceB) this.calibrateSeated();
+          const stickClick = gp.buttons[3]?.pressed ?? false;
+          if (faceB || stickClick) anyRecenter = true;
           h.shieldActive = faceA || h.triggerPressed;
         }
       }
+      if (anyRecenter && !this.prevRecenterBtn) {
+        this.calibrateSeated();
+      }
+      this.prevRecenterBtn = anyRecenter;
     } else {
       // Desktop keyboard / 360 IMU head-tracked fallback
       const targetLeanX = (this.desktopKeys['KeyD'] ? 0.24 : 0) - (this.desktopKeys['KeyA'] ? 0.24 : 0);
@@ -521,7 +671,7 @@ export class VRRig {
           'YXZ'
         );
         _qSensor.setFromEuler(_tmpEuler);
-        const angle = (window.screen?.orientation?.angle ?? 0);
+        const angle = window.screen?.orientation?.angle ?? 0;
         _qScreen.setFromAxisAngle(_zAxis, -THREE.MathUtils.degToRad(angle));
         _qCam.copy(_qMinus90X).multiply(_qSensor).multiply(_qScreen);
         usedImu = true;
@@ -529,7 +679,7 @@ export class VRRig {
 
       this.camera.position.set(
         this.kinematics.trunkLeanX,
-        1.25 - Math.abs(this.kinematics.trunkLeanX) * 0.08 - Math.max(0, -this.kinematics.trunkLeanZ) * 0.12,
+        SEATED_EYE_HEIGHT - Math.abs(this.kinematics.trunkLeanX) * 0.08 - Math.max(0, -this.kinematics.trunkLeanZ) * 0.12,
         this.kinematics.trunkLeanZ
       );
 
@@ -544,7 +694,6 @@ export class VRRig {
         _qFinal.copy(_qYawZero).multiply(_qCam);
         this.camera.quaternion.copy(_qFinal);
 
-        // Gently project head yaw to seated trunk yaw for non-XR headset feedback
         let relYaw = _tmpEuler.y - this.sensorYawOffset;
         while (relYaw > Math.PI) relYaw -= Math.PI * 2;
         while (relYaw < -Math.PI) relYaw += Math.PI * 2;
@@ -556,7 +705,6 @@ export class VRRig {
         this.camera.rotation.x = this.desktopCameraPitch;
       }
 
-      // Keep raycast virtual hand aligned with current head-tracked look direction
       this.desktopRaycaster.setFromCamera(this.desktopPointer, this.camera);
       const reachTarget = _tmpVec
         .copy(this.desktopRaycaster.ray.origin)
@@ -567,7 +715,6 @@ export class VRRig {
         this.desktopRightTarget.lerp(reachTarget, 0.35);
       }
 
-      // Smoothly move virtual left/right motion controllers
       this.leftHand.root.position.lerp(this.desktopLeftTarget, 1 - Math.exp(-16 * dt));
       this.rightHand.root.position.lerp(this.desktopRightTarget, 1 - Math.exp(-16 * dt));
       this.leftHand.root.quaternion.copy(this.camera.quaternion);
@@ -579,33 +726,38 @@ export class VRRig {
       this.rightHand.shieldActive = this.desktopShieldRight;
     }
 
-    // 2. Compute derived rehabilitation / therapeutic kinematics
+    // Compute world-space hand kinematics for all stages
     const swayDist = Math.hypot(this.kinematics.trunkLeanX, this.kinematics.trunkLeanZ);
     this.kinematics.trunkStability = THREE.MathUtils.clamp(1 - swayDist * 3.5, 0, 1);
 
-    const lp = this.leftHand.root.position;
-    const rp = this.rightHand.root.position;
-    this.kinematics.leftHandLocal = [lp.x, lp.y, lp.z];
-    this.kinematics.rightHandLocal = [rp.x, rp.y, rp.z];
+    this.leftHand.root.getWorldPosition(_tmpVec);
+    this.rightHand.root.getWorldPosition(_tmpVec2);
+    this.kinematics.leftHandLocal = [_tmpVec.x, _tmpVec.y, _tmpVec.z];
+    this.kinematics.rightHandLocal = [_tmpVec2.x, _tmpVec2.y, _tmpVec2.z];
     this.kinematics.leftGrabbing = this.leftHand.gripPressed;
     this.kinematics.rightGrabbing = this.rightHand.gripPressed;
     this.kinematics.leftTrigger = this.leftHand.triggerPressed;
     this.kinematics.rightTrigger = this.rightHand.triggerPressed;
 
-    this.kinematics.bilateralSpread = lp.distanceTo(rp);
-    this.kinematics.overheadDetected = lp.y > this.neutralHeadPos.y + 0.18 || rp.y > this.neutralHeadPos.y + 0.18;
+    this.kinematics.bilateralSpread = _tmpVec.distanceTo(_tmpVec2);
+    this.kinematics.overheadDetected = _tmpVec.y > SEATED_EYE_HEIGHT + 0.14 || _tmpVec2.y > SEATED_EYE_HEIGHT + 0.14;
 
-    const lCross = lp.x > this.kinematics.trunkLeanX + 0.16;
-    const rCross = rp.x < this.kinematics.trunkLeanX - 0.16;
+    const lCross = _tmpVec.x > this.kinematics.trunkLeanX + 0.14;
+    const rCross = _tmpVec2.x < this.kinematics.trunkLeanX - 0.14;
     this.kinematics.crossBodyDetected =
       lCross && rCross ? 'both' : lCross ? 'left_to_right' : rCross ? 'right_to_left' : 'none';
 
-    // 3. Animate gloves, update shield shader uniforms, sync kinematic physics spheres & spring grabs
+    // Animate gloves, shields, dynamic laser reticles & physics spheres
     for (const h of [this.leftHand, this.rightHand]) {
       const curl = h.gripPressed || h.triggerPressed ? 1.05 : 0.15;
       for (const f of h.fingers) {
         f.rotation.x = THREE.MathUtils.damp(f.rotation.x, -curl, 18, dt);
       }
+
+      const len = THREE.MathUtils.clamp(this.handLaserLength[h.side], 0.2, 2.5);
+      h.laserLine.scale.set(1, 1, len / 2.6);
+      h.reticle.position.set(0, 0, -len);
+      h.reticle.scale.setScalar(h.triggerPressed || h.gripPressed ? 1.5 : 1.0);
 
       const shieldMat = h.shieldMesh.material as THREE.ShaderMaterial;
       shieldMat.uniforms.uTime.value = elapsed;

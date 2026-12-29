@@ -144,7 +144,7 @@ export function createStage1(ctx: StageContext): StageController {
     1.15,
     0.42
   );
-  sign.group.position.set(0, 2.86, -1.9);
+  sign.group.position.set(0, 2.66, -2.18);
   stageGroup.add(sign.group);
 
   // Build 3 hanging twisted hemp ropes with carved colored brass-rimmed wooden handles
@@ -322,30 +322,38 @@ export function createStage1(ctx: StageContext): StageController {
 
         for (const r of ropes) {
           r.cooldown = Math.max(0, r.cooldown - dt);
-          const dL = _handL.distanceTo(r.currentHandlePos);
-          const dR = _handR.distanceTo(r.currentHandlePos);
-          const nearHand = Math.min(dL, dR) < 0.26;
+          const hitL = vrRig.checkHandInteraction('left', r.currentHandlePos, 0.28, 0.24, true);
+          const hitR = vrRig.checkHandInteraction('right', r.currentHandlePos, 0.28, 0.24, true);
+          const nearHand = hitL.hit || hitR.hit;
+          const byRay = hitL.byRay || hitR.byRay;
+          const useLeft = hitL.hit && (!hitR.hit || hitL.dist < hitR.dist);
           const isTarget = r.id === expectedId;
 
           r.markerMat.emissiveIntensity = THREE.MathUtils.damp(
             r.markerMat.emissiveIntensity,
-            isTarget ? 1.15 + Math.sin(elapsed * 5) * 0.35 : 0.22,
+            isTarget ? 1.25 + Math.sin(elapsed * 5) * 0.35 : 0.22,
             10,
             dt
           );
 
           if (nearHand && r.cooldown <= 0 && telemetry.status === 'playing') {
-            // Pull handle gently toward player torso
-            const pullTargetZ = Math.min(_handL.distanceTo(r.currentHandlePos) < dR ? _handL.z : _handR.z, r.restHandlePos.z + 0.35);
-            r.currentHandlePos.z = THREE.MathUtils.damp(r.currentHandlePos.z, Math.max(r.restHandlePos.z, pullTargetZ + 0.12), 14, dt);
-            r.pullProgress = Math.min(1, r.pullProgress + dt * 1.45);
+            if (byRay) {
+              // Ray + Trigger pulls smoothly straight toward the player
+              r.currentHandlePos.z = THREE.MathUtils.damp(r.currentHandlePos.z, r.restHandlePos.z + 0.34, 14, dt);
+              r.pullProgress = Math.min(1, r.pullProgress + dt * 3.0);
+            } else {
+              const handZ = useLeft ? _handL.z : _handR.z;
+              const pullTargetZ = Math.min(handZ, r.restHandlePos.z + 0.35);
+              r.currentHandlePos.z = THREE.MathUtils.damp(r.currentHandlePos.z, Math.max(r.restHandlePos.z, pullTargetZ + 0.12), 14, dt);
+              r.pullProgress = Math.min(1, r.pullProgress + dt * 1.65);
+            }
 
             if (r.pullProgress >= 1.0) {
               r.cooldown = 0.85;
               r.pullProgress = 0;
               if (r.id === expectedId) {
                 soundEngine.playRopePull();
-                vrRig.triggerHaptic(dL < dR ? 'left' : 'right', 0.65, 90);
+                vrRig.triggerHaptic(useLeft ? 'left' : 'right', 0.65, 90);
                 pullsDone++;
                 stepIdx++;
                 // Slowly part branches incrementally as progress grows
@@ -370,7 +378,7 @@ export function createStage1(ctx: StageContext): StageController {
                 telemetry.errors++;
                 soundEngine.playError();
                 telemetry.subHintText = `اشتباه بود! الان نوبت طناب ${ropes[expectedId].label} است.`;
-                vrRig.triggerHaptic(dL < dR ? 'left' : 'right', 0.8, 120);
+                vrRig.triggerHaptic(useLeft ? 'left' : 'right', 0.8, 120);
               }
             }
           } else {

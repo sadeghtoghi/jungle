@@ -71,7 +71,7 @@ export function createStage3(ctx: StageContext): StageController {
     1.22,
     0.42
   );
-  sign.group.position.set(0, 2.15, -2.35);
+  sign.group.position.set(0, 2.58, -2.42);
   stageGroup.add(sign.group);
 
   // 3 luminous wooden shield totems positioned at clearing edge
@@ -228,18 +228,18 @@ export function createStage3(ctx: StageContext): StageController {
       active.mesh.lookAt(0, 1.25, 0);
       beacon.setTarget(curPos, active.colorHex);
 
-      // Check player hand / shield deflection
+      // Check player hand touch, shield, OR Quest controller laser+trigger deflection
       vrRig.leftHand.root.getWorldPosition(_handL);
       vrRig.rightHand.root.getWorldPosition(_handR);
-      const dL = _handL.distanceTo(curPos);
-      const dR = _handR.distanceTo(curPos);
-      const bothUp = _handL.y > 1.26 && _handR.y > 1.26;
+      const hitL = vrRig.checkHandInteraction('left', curPos, 0.38, 0.34, true);
+      const hitR = vrRig.checkHandInteraction('right', curPos, 0.38, 0.34, true);
+      const bothUp = _handL.y > 1.24 && _handR.y > 1.24;
 
       let deflected = false;
       if (telemetry.status === 'playing') {
-        if (active.type === 'red' && (dR < 0.36 || dL < 0.26)) deflected = true;
-        if (active.type === 'blue' && (dL < 0.36 || dR < 0.26)) deflected = true;
-        if (active.type === 'yellow' && (bothUp || dL < 0.34 || dR < 0.34)) deflected = true;
+        if (active.type === 'red' && (hitR.hit || hitL.hit)) deflected = true;
+        if (active.type === 'blue' && (hitL.hit || hitR.hit)) deflected = true;
+        if (active.type === 'yellow' && (bothUp || hitL.hit || hitR.hit)) deflected = true;
       }
 
       if (deflected) {

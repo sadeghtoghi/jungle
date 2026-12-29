@@ -111,7 +111,7 @@ export function createStage2(ctx: StageContext): StageController {
     1.18,
     0.42
   );
-  sign.group.position.set(0, 2.15, -1.9);
+  sign.group.position.set(0, 2.62, -2.28);
   stageGroup.add(sign.group);
 
   // 3 hanging lanterns within comfortable seated reach
@@ -260,9 +260,10 @@ export function createStage2(ctx: StageContext): StageController {
 
         for (const l of lanterns) {
           l.cooldown = Math.max(0, l.cooldown - dt);
-          const dL = _handL.distanceTo(l.group.position);
-          const dR = _handR.distanceTo(l.group.position);
-          const touched = Math.min(dL, dR) < 0.28;
+          const hitL = vrRig.checkHandInteraction('left', l.group.position, 0.3, 0.24, true);
+          const hitR = vrRig.checkHandInteraction('right', l.group.position, 0.3, 0.24, true);
+          const touched = hitL.hit || hitR.hit;
+          const useLeft = hitL.hit && (!hitR.hit || hitL.dist < hitR.dist);
           l.coreMat.emissiveIntensity = THREE.MathUtils.damp(
             l.coreMat.emissiveIntensity,
             l.id === expectedId ? 1.45 + Math.sin(elapsed * 5) * 0.35 : 0.25,
@@ -275,7 +276,7 @@ export function createStage2(ctx: StageContext): StageController {
             l.cooldown = 0.8;
             if (l.id === expectedId) {
               soundEngine.playSensorChime(l.id + 2);
-              vrRig.triggerHaptic(dL < dR ? 'left' : 'right', 0.6, 80);
+              vrRig.triggerHaptic(useLeft ? 'left' : 'right', 0.6, 80);
               stepIdx++;
               if (stepIdx >= sequences[roundIdx].length) {
                 roundIdx++;

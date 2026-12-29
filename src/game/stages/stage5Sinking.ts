@@ -115,7 +115,7 @@ export function createStage5(ctx: StageContext): StageController {
     1.28,
     0.42
   );
-  sign.group.position.set(0, 1.95, -1.55);
+  sign.group.position.set(0, 2.58, -2.28);
   stageGroup.add(sign.group);
 
   // 3 Target Bridge Slots along far edge of table
@@ -251,24 +251,30 @@ export function createStage5(ctx: StageContext): StageController {
       if (!carrying) {
         beacon.setTarget(targetPlank.mesh.position, targetPlank.colorHex);
         if (telemetry.status === 'playing') {
-          const dL = _handL.distanceTo(targetPlank.mesh.position);
-          const dR = _handR.distanceTo(targetPlank.mesh.position);
-          if (Math.min(dL, dR) < 0.24) {
+          const hitL = vrRig.checkHandInteraction('left', targetPlank.mesh.position, 0.26, 0.24, true);
+          const hitR = vrRig.checkHandInteraction('right', targetPlank.mesh.position, 0.26, 0.24, true);
+          if (hitL.hit || hitR.hit) {
             carrying = targetPlank;
             soundEngine.playMechanicalClunk(210);
-            vrRig.triggerHaptic(dL < dR ? 'left' : 'right', 0.45, 60);
+            vrRig.triggerHaptic(hitL.hit && (!hitR.hit || hitL.dist < hitR.dist) ? 'left' : 'right', 0.45, 60);
             updateObjectives();
           }
         }
       } else {
-        // Move carried plank smoothly with nearest hand
+        // Move carried plank smoothly with hand OR snap via laser pointing + trigger at the target slot!
         const dL = _handL.distanceTo(carrying.mesh.position);
         const dR = _handR.distanceTo(carrying.mesh.position);
         const holdPos = dL < dR ? _handL : _handR;
-        carrying.mesh.position.lerp(holdPos, 1 - Math.exp(-12 * dt));
+        const slotRayL = vrRig.checkHandInteraction('left', targetSlotPos, 0.28, 0.28, true);
+        const slotRayR = vrRig.checkHandInteraction('right', targetSlotPos, 0.28, 0.28, true);
+        if (slotRayL.byRay || slotRayR.byRay) {
+          carrying.mesh.position.lerp(targetSlotPos, 1 - Math.exp(-16 * dt));
+        } else {
+          carrying.mesh.position.lerp(holdPos, 1 - Math.exp(-12 * dt));
+        }
         beacon.setTarget(targetSlotPos, carrying.colorHex);
 
-        if (carrying.mesh.position.distanceTo(targetSlotPos) < 0.26) {
+        if (carrying.mesh.position.distanceTo(targetSlotPos) < 0.28 || slotRayL.hit || slotRayR.hit) {
           carrying.mesh.position.copy(targetSlotPos);
           carrying.placedSlot = task.slot;
           carrying = null;

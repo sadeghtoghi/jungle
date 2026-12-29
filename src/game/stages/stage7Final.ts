@@ -170,7 +170,7 @@ export function createStage7(ctx: StageContext): StageController {
     1.28,
     0.42
   );
-  sign.group.position.set(0, 2.25, -2.05);
+  sign.group.position.set(0, 2.62, -2.35);
   stageGroup.add(sign.group);
 
   const beacon = createTargetGuideBeacon(stageGroup);
@@ -255,19 +255,21 @@ export function createStage7(ctx: StageContext): StageController {
 
       let ok = false;
       if (stepIdx === 0) {
-        ok = Math.min(_handL.distanceTo(keyMesh.position), _handR.distanceTo(keyMesh.position)) < 0.28;
+        const hitL = vrRig.checkHandInteraction('left', keyMesh.position, 0.3, 0.26, true);
+        const hitR = vrRig.checkHandInteraction('right', keyMesh.position, 0.3, 0.26, true);
+        ok = hitL.hit || hitR.hit;
       } else if (stepIdx === 1) {
-        ok = _handL.z < -0.52 || _handR.z < -0.52;
+        ok = _handL.z < -0.46 || _handR.z < -0.46;
       } else if (stepIdx === 2) {
-        ok = Math.abs(k.trunkLeanX) > 0.03 || k.bilateralSpread > 0.85;
+        ok = Math.abs(k.trunkLeanX) > 0.03 || k.bilateralSpread > 0.82;
       } else if (stepIdx === 3) {
         ok = k.crossBodyDetected !== 'none' || Math.abs(_handL.x - _handR.x) < 0.25;
       } else if (stepIdx === 4) {
-        ok = Math.abs(_handL.y - _handR.y) > 0.16 && Math.max(_handL.y, _handR.y) > 1.2;
+        ok = Math.abs(_handL.y - _handR.y) > 0.16 && Math.max(_handL.y, _handR.y) > 1.18;
       } else if (stepIdx === 5) {
-        ok = k.bilateralSpread > 0.72;
+        ok = k.bilateralSpread > 0.7;
       } else if (stepIdx === 6) {
-        ok = (_handL.y > 1.28 && _handR.y > 1.28) || k.overheadDetected;
+        ok = (_handL.y > 1.24 && _handR.y > 1.24) || k.overheadDetected;
       }
 
       if (ok) {

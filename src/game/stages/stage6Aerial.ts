@@ -74,7 +74,7 @@ export function createStage6(ctx: StageContext): StageController {
     1.34,
     0.42
   );
-  sign.group.position.set(0, 2.25, -2.05);
+  sign.group.position.set(0, 2.62, -2.35);
   stageGroup.add(sign.group);
 
   // Two carved wooden flagpole stands with fluttering animated cloth banners
@@ -239,14 +239,15 @@ export function createStage6(ctx: StageContext): StageController {
 
       let matched = false;
       if (pat.dir === 'right') {
-        matched = _handR.distanceTo(blueFlag.targetPos) < 0.34 || _handR.x > 0.28;
+        const hitR = vrRig.checkHandInteraction('right', blueFlag.targetPos, 0.36, 0.28, true);
+        matched = hitR.hit || _handR.x > 0.28;
       } else if (pat.dir === 'left') {
-        matched = _handL.distanceTo(redFlag.targetPos) < 0.34 || _handL.x < -0.28;
+        const hitL = vrRig.checkHandInteraction('left', redFlag.targetPos, 0.36, 0.28, true);
+        matched = hitL.hit || _handL.x < -0.28;
       } else if (pat.dir === 'front') {
-        matched = _handL.y > 1.24 && _handR.y > 1.24;
+        matched = (_handL.y > 1.2 && _handR.y > 1.2) || (vrRig.isHandActionPressed('left') && vrRig.isHandActionPressed('right'));
       } else {
-        // asymmetric: one hand higher than head-chest line and opposite hand lower/wide
-        matched = Math.abs(_handL.y - _handR.y) > 0.22 && Math.max(_handL.y, _handR.y) > 1.28;
+        matched = Math.abs(_handL.y - _handR.y) > 0.2 && Math.max(_handL.y, _handR.y) > 1.24;
       }
 
       if (telemetry.status === 'playing' && matched) {

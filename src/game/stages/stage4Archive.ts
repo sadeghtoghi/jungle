@@ -103,7 +103,7 @@ export function createStage4(ctx: StageContext): StageController {
     1.2,
     0.42
   );
-  sign.group.position.set(0, 2.38, -1.4);
+  sign.group.position.set(0, 2.66, -1.98);
   stageGroup.add(sign.group);
 
   // 3 Ergonomic floating stone rune medallions within reach
@@ -218,9 +218,10 @@ export function createStage4(ctx: StageContext): StageController {
 
         for (const r of runes) {
           r.cooldown = Math.max(0, r.cooldown - dt);
-          const dL = _handL.distanceTo(r.pos);
-          const dR = _handR.distanceTo(r.pos);
-          const touched = Math.min(dL, dR) < 0.25;
+          const hitL = vrRig.checkHandInteraction('left', r.pos, 0.27, 0.22, true);
+          const hitR = vrRig.checkHandInteraction('right', r.pos, 0.27, 0.22, true);
+          const touched = hitL.hit || hitR.hit;
+          const useLeft = hitL.hit && (!hitR.hit || hitL.dist < hitR.dist);
           r.group.scale.setScalar(
             THREE.MathUtils.damp(r.group.scale.x, r.id === expectedId ? 1.08 + Math.sin(elapsed * 5) * 0.05 : 1.0, 10, dt)
           );
@@ -230,7 +231,7 @@ export function createStage4(ctx: StageContext): StageController {
             if (r.id === expectedId) {
               soundEngine.playSensorChime(r.id + 4);
               r.setLit(true, 2.4);
-              vrRig.triggerHaptic(dL < dR ? 'left' : 'right', 0.65, 85);
+              vrRig.triggerHaptic(useLeft ? 'left' : 'right', 0.65, 85);
               stepIdx++;
               if (stepIdx >= sequences[roundIdx].length) {
                 roundIdx++;

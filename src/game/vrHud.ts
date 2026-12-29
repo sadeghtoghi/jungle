@@ -38,9 +38,9 @@ export class VRDiegeticHud {
 
     const mesh = new THREE.Mesh(geo, mat);
     this.group.add(mesh);
-    // Positioned in the upper cockpit dome at comfortable seated VR / 360° gaze angle
-    this.group.position.set(0, 1.62, -1.26);
-    this.group.rotation.x = 0.2;
+    // Positioned comfortably above the seated reach zone so it NEVER blocks ropes, runes, lanterns, or signs
+    this.group.position.set(0, 1.88, -1.68);
+    this.group.rotation.x = 0.24;
   }
 
   public update(telemetry: GameTelemetry, elapsed: number) {
@@ -55,12 +55,12 @@ export class VRDiegeticHud {
     ctx.clearRect(0, 0, w, h);
 
     // Translucent dark mossy forest HUD backing
-    ctx.fillStyle = 'rgba(12, 22, 16, 0.88)';
+    ctx.fillStyle = 'rgba(12, 22, 16, 0.9)';
     ctx.beginPath();
     ctx.roundRect(10, 10, w - 20, h - 20, 22);
     ctx.fill();
 
-    ctx.strokeStyle = 'rgba(74, 222, 128, 0.65)';
+    ctx.strokeStyle = 'rgba(74, 222, 128, 0.72)';
     ctx.lineWidth = 3;
     ctx.stroke();
 
@@ -78,22 +78,34 @@ export class VRDiegeticHud {
     ctx.font = '500 22px Vazirmatn, sans-serif';
     ctx.fillText(`تمرکز: ${spec.therapeuticGoal}`, w - 42, 102);
 
-    // Main Objective
+    // Main Objective / XR Menu prompt
+    const mainText =
+      telemetry.xrActive && (telemetry.status === 'menu' || telemetry.status === 'briefing')
+        ? 'برای شروع بازی ماشه (Trigger) دسته را فشار دهید'
+        : telemetry.objectiveText;
     ctx.fillStyle = '#f8fafc';
     ctx.font = 'bold 31px Vazirmatn, sans-serif';
-    ctx.fillText(telemetry.objectiveText, w - 42, 172);
+    ctx.fillText(mainText, w - 42, 168);
 
     // Sub hint
+    const subText =
+      telemetry.xrActive && telemetry.status === 'playing'
+        ? `${telemetry.subHintText} · با اشاره لیزر و کشیدن ماشه هم می‌توانید لمس کنید`
+        : telemetry.subHintText;
     ctx.fillStyle = '#fcd34d';
-    ctx.font = '500 24px Vazirmatn, sans-serif';
-    ctx.fillText(telemetry.subHintText, w - 42, 222);
+    ctx.font = '500 22px Vazirmatn, sans-serif';
+    ctx.fillText(subText, w - 42, 218);
 
-    // Posture hint
-    if (telemetry.postureHint) {
-      ctx.fillStyle = '#86efac';
-      ctx.font = '600 22px Vazirmatn, sans-serif';
-      ctx.fillText(telemetry.postureHint, w - 42, 266);
-    }
+    // Posture / controller hint strip
+    ctx.fillStyle = '#86efac';
+    ctx.font = '600 21px Vazirmatn, sans-serif';
+    ctx.fillText(
+      telemetry.xrActive
+        ? 'دکمه B/Y یا فشار جوی‌استیک: تنظیم مرکز دید روبه‌رو  |  ماشه یا دست: تعامل با اشیاء'
+        : telemetry.postureHint,
+      w - 42,
+      264
+    );
 
     // Top-left telemetry summary
     ctx.direction = 'rtl';

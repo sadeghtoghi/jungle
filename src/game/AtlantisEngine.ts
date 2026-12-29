@@ -138,7 +138,7 @@ export class AtlantisEngine {
     this.scene.fog = new THREE.FogExp2(0x9dc8bc, 0.028);
 
     this.camera = new THREE.PerspectiveCamera(
-      86,
+      66,
       (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
       0.05,
       120
@@ -256,6 +256,9 @@ export class AtlantisEngine {
       });
       this.xrSession = session;
       this.telemetry.xrActive = true;
+      session.addEventListener('inputsourceschange', () => {
+        this.vrRig.syncInputSources(session);
+      });
       session.addEventListener('end', () => {
         this.xrSession = null;
         this.telemetry.xrActive = false;
@@ -266,7 +269,9 @@ export class AtlantisEngine {
 
       this.stopDesktopLoop();
       await this.renderer.xr.setSession(session);
-      this.vrRig.calibrateSeated();
+      this.vrRig.syncInputSources(session);
+      // Schedule recenter after Quest emits its real tracked head pose
+      this.vrRig.scheduleXRRecenter(12);
       this.renderer.setAnimationLoop(() => this.tickFrame());
       this.emitTelemetry(true);
     } catch {
@@ -290,7 +295,11 @@ export class AtlantisEngine {
     this.lastSpokenObjective = '';
     voiceGuide.preloadStage(stageId);
     this.loadPreviewStage(stageId, 'playing');
-    this.vrRig.calibrateSeated();
+    if (this.xrSession) {
+      this.vrRig.scheduleXRRecenter(6);
+    } else {
+      this.vrRig.calibrateSeated();
+    }
     const introClips = {
       1: 's1_intro',
       2: 's2_intro',
